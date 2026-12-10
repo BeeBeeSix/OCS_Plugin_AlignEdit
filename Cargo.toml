@@ -1,0 +1,19 @@
+
+[package]
+name = "ocs_align_edit"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "ocs_align_edit"
+crate-type = ["cdylib"]
+
+[dependencies]
+ocs_plugin_api = { path = "U:/GITHUB/MyOpenCADStudio/crates/ocs_plugin_api", features = ["host"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# [dependencies]
+  # v2026.49 (Plugin API 46)
+  # ocs_plugin_api = { git = "https://github.com/HakanSeven12/OpenCADStudio", rev = "b261dd3cec12fae011c9560deeac9fa09ecbc1a7", features = ["host"] }
+  # plugin.toml: api_version = 46

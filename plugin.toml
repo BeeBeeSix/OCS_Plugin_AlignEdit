@@ -1,0 +1,16 @@
+[plugin]
+id = "com.beebeesix.ocs-plugin-alignedit"
+name = "AECC Alignment & Profile Editor"
+version = "0.1.0"
+description = "Interactive Plan & Profile editor for AECC_ALIGNMENT and TIN surfaces"
+author = "BeeBeeSix"
+license = "GPL-3.0-only"
+repository = "https://github.com"
+
+[opencad]
+# Must match your installed Open CAD Studio version (v2026.49 = API 46)
+api_version = 46
+ribbon_order = 130
+command_prefixes = ["ALIGNEDIT"]
+xdata_apps = []
+

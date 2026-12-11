@@ -21,7 +21,6 @@ A hybrid **Rust + PySide6** plugin for **Open CAD Studio (OCS)** that provides a
 ---
 
 ## Architecture
-
 ```text
 OpenCADStudio.exe
   └── ocs_align_edit.dll (Rust cdylib, ocs_plugin_api)

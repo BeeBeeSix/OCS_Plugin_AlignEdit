@@ -1120,6 +1120,11 @@ class AlignmentEditorWindow(QMainWindow):
         self.major_lbl = QLabel()
         opt_bar.addWidget(self.major_lbl)
         self._update_major_label()
+        self.push_contours_btn = QPushButton("Push Contours to CAD")
+        self.push_contours_btn.setToolTip("Write visible minor and major surface contours to OpenCADStudio as elevated 2D LwPolylines.")
+        self.push_contours_btn.clicked.connect(self.push_contours_to_cad)
+        opt_bar.addWidget(self.push_contours_btn)
+
         opt_bar.addWidget(QLabel("  Drag yellow PI / green PVI grips · hover or click either view to track station · Esc/double-click releases pin"))
         opt_bar.addStretch()
         main_layout.addLayout(opt_bar)
@@ -2070,6 +2075,121 @@ class AlignmentEditorWindow(QMainWindow):
     def _on_worker_error(self, tag: str, err_msg: str):
         self.status_label.setText(f"[{tag} ERROR] {err_msg}")
         self._log(f"[{tag} ERROR] {err_msg}")
+        
+    def push_contours_to_cad(self):
+        if not self.surfaces:
+            self._log("[CONTOURS] No surfaces loaded to export.")
+            return
+
+        def stitch_segments(segs: np.ndarray, tol: float = 1e-4) -> List[List[Tuple[float, float]]]:
+            if len(segs) == 0:
+                return []
+            scale = 1.0 / tol
+            adj: Dict[Tuple[int, int], List[Tuple[int, int]]] = {}
+            pts_list: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
+            for idx, seg in enumerate(segs):
+                p0 = (float(seg[0, 0]), float(seg[0, 1]))
+                p1 = (float(seg[1, 0]), float(seg[1, 1]))
+                pts_list.append((p0, p1))
+                k0 = (int(round(p0[0] * scale)), int(round(p0[1] * scale)))
+                k1 = (int(round(p1[0] * scale)), int(round(p1[1] * scale)))
+                adj.setdefault(k0, []).append((idx, 0))
+                adj.setdefault(k1, []).append((idx, 1))
+
+            used = [False] * len(pts_list)
+            chains: List[List[Tuple[float, float]]] = []
+            for start_idx in range(len(pts_list)):
+                if used[start_idx]:
+                    continue
+                used[start_idx] = True
+                p0, p1 = pts_list[start_idx]
+                chain = [p0, p1]
+                # Extend forward
+                while True:
+                    tail = chain[-1]
+                    kt = (int(round(tail[0] * scale)), int(round(tail[1] * scale)))
+                    nxt = next(((i, end) for i, end in adj.get(kt, []) if not used[i]), None)
+                    if nxt is None:
+                        break
+                    i, end = nxt
+                    used[i] = True
+                    a, b = pts_list[i]
+                    chain.append(b if end == 0 else a)
+                # Extend backward
+                while True:
+                    head = chain[0]
+                    kh = (int(round(head[0] * scale)), int(round(head[1] * scale)))
+                    prv = next(((i, end) for i, end in adj.get(kh, []) if not used[i]), None)
+                    if prv is None:
+                        break
+                    i, end = prv
+                    used[i] = True
+                    a, b = pts_list[i]
+                    chain.insert(0, b if end == 0 else a)
+                chains.append(chain)
+            return chains
+
+        minor = float(self.minor_spin.value())
+        major_every = 5
+        payload_contours: List[Dict[str, Any]] = []
+
+        for sm in self.surfaces:
+            if not sm.visible or len(sm.tris) == 0:
+                continue
+            z = sm.tris[:, :, 2]
+            levels = contour_levels(float(z.min()), float(z.max()), minor)
+            if len(levels) > 600:
+                self._log(f"[CONTOURS] '{sm.name}': {len(levels)} levels exceeds 600 limit — increase minor interval.")
+                continue
+            safe_name = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in sm.name)
+            for lv in levels:
+                segs = contour_segments(sm.tris, lv)
+                if len(segs) == 0:
+                    continue
+                is_major = int(round(lv / minor)) % major_every == 0
+                MAX_PTS_PER_ITEM = 800
+                for poly in stitch_segments(segs):
+                    if len(poly) < 2:
+                        continue
+                    closed = (
+                        len(poly) >= 3
+                        and math.hypot(poly[0][0] - poly[-1][0], poly[0][1] - poly[-1][1]) < 1e-4
+                    )
+                    pts = [[round(p[0], 4), round(p[1], 4)] for p in (poly[:-1] if closed else poly)]
+                    if len(pts) < 2:
+                        continue
+
+                    if len(pts) <= MAX_PTS_PER_ITEM:
+                        payload_contours.append({
+                            "elevation": round(float(lv), 4),
+                            "major": is_major,
+                            "layer": f"{safe_name}_MAJR" if is_major else f"{safe_name}_MINR",
+                            "closed": closed,
+                            "points": pts,
+                        })
+                    else:
+                        # Split oversized polylines into overlapping 800-vertex segments to stay under OCS's 64 KB item limit
+                        if closed:
+                            pts = pts + [pts[0]]
+                        step = MAX_PTS_PER_ITEM - 1
+                        for start in range(0, len(pts) - 1, step):
+                            chunk = pts[start : start + MAX_PTS_PER_ITEM]
+                            if len(chunk) >= 2:
+                                payload_contours.append({
+                                    "elevation": round(float(lv), 4),
+                                    "major": is_major,
+                                    "layer": f"{safe_name}_MAJR" if is_major else f"{safe_name}_MINR",
+                                    "closed": False,
+                                    "points": chunk,
+                                })
+
+
+        if not payload_contours:
+            self._log("[CONTOURS] No contour polylines generated at current interval.")
+            return
+
+        self.status_label.setText(f"Writing {len(payload_contours)} contour polylines to OpenCADStudio...")
+        self._start_worker("WRITE_CONTOURS", {"contours": payload_contours})
 
     def _on_worker_result(self, tag: str, data: Any):
         if tag == "SESSIONS":
@@ -2158,6 +2278,7 @@ class AlignmentEditorWindow(QMainWindow):
                 s.color = self._next_color()
                 self.surfaces.append(s)
                 self._log(f"[SURFACES] CAD surface '{s.name}' — {len(s.tris)} triangles ({s.detail})")
+                
             if not new_surfs:
                 self.status_label.setText("No TIN surfaces with usable triangle data found in the session "
                                           "(see diagnostic log) — use '+ Add External Surface...'.")
@@ -2210,6 +2331,10 @@ class AlignmentEditorWindow(QMainWindow):
                     self.status_label.setText(msg + ". Original unchanged — erase it in OCS once checked.")
                 else:
                     self.status_label.setText("Push finished but OCS returned no alignment handle — see V28 PUSH DIAGNOSTIC.")
+        elif tag == "WRITE_CONTOURS":
+            count = data.get("created", 0) if isinstance(data, dict) else 0
+            self.status_label.setText(f"Wrote {count} contour polylines to OpenCADStudio.")
+            self._log(f"[CONTOURS] Created {count} elevated LwPolyline entities in CAD.")
 
 
 if __name__ == "__main__":
